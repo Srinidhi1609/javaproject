@@ -1,0 +1,217 @@
+import javafx.application.Application;
+import javafx.collections.FXCollections;
+import javafx.collections.ObservableList;
+import javafx.collections.transformation.FilteredList;
+import javafx.geometry.Insets;
+import javafx.scene.Scene;
+import javafx.scene.control.Alert;
+import javafx.scene.control.Button;
+import javafx.scene.control.ComboBox;
+import javafx.scene.control.DatePicker;
+import javafx.scene.control.Label;
+import javafx.scene.control.TableColumn;
+import javafx.scene.control.TableView;
+import javafx.scene.control.TextField;
+import javafx.scene.control.cell.PropertyValueFactory;
+import javafx.scene.layout.HBox;
+import javafx.scene.layout.VBox;
+import javafx.stage.Stage;
+
+import java.io.BufferedReader;
+import java.io.BufferedWriter;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.nio.file.StandardOpenOption;
+import java.time.LocalDate;
+
+public class ComplaintLoggerApp extends Application {
+    private static final String FILE_NAME = "complaints.csv";
+    private static final int OPEN_ALERT_LIMIT = 5;
+
+    private final ObservableList<Complaint> masterData = FXCollections.observableArrayList();
+    private final Label statusSummaryLabel = new Label();
+
+    @Override
+    public void start(Stage stage) {
+        loadFromFile();
+
+        // --- Input Form ---
+        DatePicker datePicker = new DatePicker(LocalDate.now());
+
+        ComboBox<String> locationBox = new ComboBox<>(
+            FXCollections.observableArrayList("Boys Hostel A", "Boys Hostel B", "Girls Hostel A", "Girls Hostel B", "Main Mess")
+        );
+        locationBox.setValue("Boys Hostel A");
+
+        ComboBox<String> categoryBox = new ComboBox<>(
+            FXCollections.observableArrayList("Electrical", "Plumbing", "Wi-Fi", "Mess Food", "Cleanliness", "Other")
+        );
+        categoryBox.setValue("Electrical");
+
+        TextField descField = new TextField();
+        descField.setPromptText("Issue Description (e.g., Fan not working)");
+        descField.setPrefWidth(210);
+
+        Button addBtn = new Button("Log Complaint");
+
+        HBox inputBar = new HBox(10, datePicker, locationBox, categoryBox, descField, addBtn);
+        inputBar.setPadding(new Insets(10));
+
+        // --- TableView + Status Filter ---
+        FilteredList<Complaint> filteredData = new FilteredList<>(masterData, p -> true);
+        TableView<Complaint> table = new TableView<>(filteredData);
+
+        TableColumn<Complaint, String> dateCol = new TableColumn<>("Date");
+        dateCol.setCellValueFactory(new PropertyValueFactory<>("date"));
+
+        TableColumn<Complaint, String> locCol = new TableColumn<>("Block / Mess");
+        locCol.setCellValueFactory(new PropertyValueFactory<>("location"));
+        locCol.setPrefWidth(120);
+
+        TableColumn<Complaint, String> catCol = new TableColumn<>("Category");
+        catCol.setCellValueFactory(new PropertyValueFactory<>("category"));
+        catCol.setPrefWidth(100);
+
+        TableColumn<Complaint, String> descCol = new TableColumn<>("Description");
+        descCol.setCellValueFactory(new PropertyValueFactory<>("description"));
+        descCol.setPrefWidth(230);
+
+        TableColumn<Complaint, String> statusCol = new TableColumn<>("Status");
+        statusCol.setCellValueFactory(new PropertyValueFactory<>("status"));
+        statusCol.setPrefWidth(100);
+
+        table.getColumns().addAll(dateCol, locCol, catCol, descCol, statusCol);
+
+        ComboBox<String> filterBox = new ComboBox<>(
+            FXCollections.observableArrayList("All", "Open", "Resolved")
+        );
+        filterBox.setValue("All");
+        filterBox.setOnAction(e -> {
+            String selected = filterBox.getValue();
+            filteredData.setPredicate(c ->
+                selected.equals("All") || c.getStatus().equals(selected)
+            );
+        });
+
+        // --- Action Buttons ---
+        Button resolveBtn = new Button("Mark Resolved");
+        resolveBtn.setOnAction(e -> {
+            Complaint selected = table.getSelectionModel().getSelectedItem();
+            if (selected == null) {
+                new Alert(Alert.AlertType.WARNING, "Please select a complaint to update.").showAndWait();
+                return;
+            }
+            selected.setStatus("Resolved");
+            table.refresh();
+            saveAllToFile();
+            updateSummary();
+        });
+
+        Button deleteBtn = new Button("Delete Selected");
+        deleteBtn.setOnAction(e -> {
+            Complaint selected = table.getSelectionModel().getSelectedItem();
+            if (selected == null) {
+                new Alert(Alert.AlertType.WARNING, "Please select a complaint to delete.").showAndWait();
+                return;
+            }
+            masterData.remove(selected);
+            saveAllToFile();
+            updateSummary();
+        });
+
+        addBtn.setOnAction(e -> {
+            String desc = descField.getText().trim();
+            if (desc.isEmpty()) {
+                new Alert(Alert.AlertType.ERROR, "Please enter a complaint description.").showAndWait();
+                return;
+            }
+            if (datePicker.getValue() == null) {
+                new Alert(Alert.AlertType.ERROR, "Please select a valid date.").showAndWait();
+                return;
+            }
+
+            Complaint complaint = new Complaint(
+                datePicker.getValue().toString(),
+                locationBox.getValue(),
+                categoryBox.getValue(),
+                desc,
+                "Open"
+            );
+            masterData.add(complaint);
+            appendToFile(complaint);
+            updateSummary();
+            descField.clear();
+        });
+
+        // --- Summary Bar ---
+        updateSummary();
+        HBox bottomBar = new HBox(12, new Label("Status Filter:"), filterBox, resolveBtn, deleteBtn, statusSummaryLabel);
+        bottomBar.setPadding(new Insets(10));
+
+        VBox root = new VBox(10, inputBar, table, bottomBar);
+        root.setPadding(new Insets(10));
+
+        stage.setTitle("Hostel / Mess Complaint & Maintenance Log");
+        stage.setScene(new Scene(root, 800, 460));
+        stage.show();
+    }
+
+    // File Handling: Read all lines at startup
+    private void loadFromFile() {
+        Path path = Paths.get(FILE_NAME);
+        if (!Files.exists(path)) return;
+        try (BufferedReader reader = Files.newBufferedReader(path)) {
+            String line;
+            while ((line = reader.readLine()) != null) {
+                if (!line.isBlank()) {
+                    masterData.add(Complaint.fromCSV(line));
+                }
+            }
+        } catch (IOException | IllegalArgumentException e) {
+            System.err.println("Error loading file: " + e.getMessage());
+        }
+    }
+
+    // File Handling: Append single record
+    private void appendToFile(Complaint complaint) {
+        try (BufferedWriter writer = Files.newBufferedWriter(
+                Paths.get(FILE_NAME), StandardOpenOption.CREATE, StandardOpenOption.APPEND)) {
+            writer.write(complaint.toCSV());
+            writer.newLine();
+        } catch (IOException e) {
+            System.err.println("Error writing record: " + e.getMessage());
+        }
+    }
+
+    // File Handling: Rewrite entire file after update or deletion
+    private void saveAllToFile() {
+        try (BufferedWriter writer = Files.newBufferedWriter(Paths.get(FILE_NAME))) {
+            for (Complaint c : masterData) {
+                writer.write(c.toCSV());
+                writer.newLine();
+            }
+        } catch (IOException e) {
+            System.err.println("Error updating file: " + e.getMessage());
+        }
+    }
+
+    // Update Open vs Resolved counts and highlight backlog warning
+    private void updateSummary() {
+        long openCount = masterData.stream().filter(c -> c.getStatus().equals("Open")).count();
+        long resolvedCount = masterData.stream().filter(c -> c.getStatus().equals("Resolved")).count();
+
+        if (openCount >= OPEN_ALERT_LIMIT) {
+            statusSummaryLabel.setText(String.format("Open: %d | Resolved: %d  [ALERT: High Pending Backlog!]", openCount, resolvedCount));
+            statusSummaryLabel.setStyle("-fx-text-fill: red; -fx-font-weight: bold;");
+        } else {
+            statusSummaryLabel.setText(String.format("Open: %d | Resolved: %d", openCount, resolvedCount));
+            statusSummaryLabel.setStyle("-fx-text-fill: green; -fx-font-weight: bold;");
+        }
+    }
+
+    public static void main(String[] args) {
+        launch(args);
+    }
+}
